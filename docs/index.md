@@ -371,6 +371,7 @@ llm_council/
 
 - [Capability-Augmented Council](architecture/capability-augmented-council.md) - Kickoff spec for mode-native capabilities, staged execution, and per-mode evaluation
 - [Eval Datasets](../evals/README.md) - Baseline datasets and usage for `council eval`
+- [Saved Councils How-To](quickstart/saved-councils.md) - Manage councils with `/council-setup` in Claude or `council tier` in a terminal
 - [OpenRouter Quickstart](quickstart/openrouter.md) - Recommended setup with single API key
 - [Direct APIs Quickstart](quickstart/direct-apis.md) - Using Anthropic, OpenAI, and Gemini API directly
 - [Creating Custom Providers](providers/creating-providers.md) - Build your own provider adapters
