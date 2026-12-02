@@ -270,6 +270,12 @@ class ClaudeCodeCLIProvider(ProviderAdapter):
         if reasoning is None:
             return None
         if (
+            reasoning.user_selected
+            and reasoning.enabled
+            and reasoning.effort in ("low", "medium", "high", "xhigh", "max")
+        ):
+            return reasoning.effort
+        if (
             not reasoning.enabled
             or reasoning.effort not in ("high", "low")
             or reasoning.budget_tokens is not None

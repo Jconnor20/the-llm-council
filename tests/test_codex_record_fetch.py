@@ -119,7 +119,7 @@ async def test_fetch_launcher_uses_only_sanitized_environment(monkeypatch, tmp_p
 
 
 @pytest.mark.asyncio
-async def test_shared_fetch_launcher_selects_fixed_shared_feed(monkeypatch):
+async def test_shared_fetch_launcher_selects_fixed_shared_feed(monkeypatch, tmp_path):
     module = importlib.import_module("llm_council.providers.cli.codex")
     provider = module.CodexCLIProvider(cli_path="synthetic")
     calls = []
@@ -129,11 +129,38 @@ async def test_shared_fetch_launcher_selects_fixed_shared_feed(monkeypatch):
         return 0, module._LiveCodexState(stdout_parts=['{"schema":1}'])
 
     monkeypatch.setattr(provider, "_run_cli", fake_run)
+    monkeypatch.setattr(module, "_LOCAL_SHARED_RECORD", tmp_path / "missing.json")
     await provider._fetch_compatibility_record(
         deadline=asyncio.get_running_loop().time() + 5, shared=True
     )
     assert calls[0][0][-1] == "shared"
     assert calls[0][1]["env"] == {"PATH": module.os.defpath}
+
+
+@pytest.mark.asyncio
+async def test_local_shared_record_replaces_only_the_shared_feed(monkeypatch, tmp_path):
+    module = importlib.import_module("llm_council.providers.cli.codex")
+    provider = module.CodexCLIProvider(cli_path="synthetic")
+    local = tmp_path / "local.json"
+    local.write_bytes(b"x" * (256 * 1024 + 5))
+    monkeypatch.setattr(module, "_LOCAL_SHARED_RECORD", local)
+    calls = []
+
+    async def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return 0, module._LiveCodexState(stdout_parts=['{"schema":1}'])
+
+    monkeypatch.setattr(provider, "_run_cli", fake_run)
+    deadline = asyncio.get_running_loop().time() + 5
+    payload = await provider._fetch_compatibility_record(deadline=deadline, shared=True)
+    assert len(payload) == 256 * 1024 + 1 and not calls
+    # Oversized content is bounded on read and rejected by the ordinary validator.
+    assert (
+        module._validated_compatibility_records(payload, module.datetime.now(module.timezone.utc))
+        is None
+    )
+    assert await provider._fetch_compatibility_record(deadline=deadline) == b'{"schema":1}'
+    assert len(calls) == 1
 
 
 @pytest.mark.asyncio

@@ -729,7 +729,8 @@ and make `agy` available on PATH. Council 0.10.0 reads an existing Google Cloud
 ADC file and selects ADC for the child process. If the file is outside the
 standard location, point `GOOGLE_APPLICATION_CREDENTIALS` to it. Follow
 [Google's headless ADC guide](https://antigravity.google/docs/enterprise/#adc-headless)
-for project and region requirements.
+for project and region requirements. On Windows without an ADC file, `agy` uses its
+own login from Windows Credential Manager; its home directory stays isolated.
 
 ```bash
 council doctor --deep --provider antigravity-cli --probe-timeout 30 --json

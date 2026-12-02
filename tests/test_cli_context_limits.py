@@ -13,6 +13,7 @@ from llm_council.providers.registry import ProviderRegistry
 def invoke(tmp_path, monkeypatch, mock_provider, valid_json_response):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setenv("LLM_COUNCIL_LOCK_DIR", str(tmp_path / "locks"))
     config = tmp_path / "config.yaml"
     config.write_text("defaults:\n  providers: [mock]\n  max_retries: 1\n")

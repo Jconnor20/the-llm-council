@@ -567,6 +567,7 @@ class TestCLIConfig:
         """Test config --show with no config file."""
         # Mock home directory
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         result = runner.invoke(app, ["config", "--show"])
         # Should indicate no config or show empty/default
         assert result.exit_code == 0
@@ -574,6 +575,7 @@ class TestCLIConfig:
     def test_config_init(self, tmp_path, monkeypatch):
         """Test config --init creates config file."""
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         result = runner.invoke(app, ["config", "--init"])
         assert result.exit_code == 0
 
@@ -587,6 +589,7 @@ class TestCLIConfig:
     def test_load_provider_configs_expands_env_api_keys(self, tmp_path, monkeypatch):
         """Provider configs should expand ${ENV_VAR} placeholders before constructor wiring."""
         monkeypatch.setenv("HOME", str(tmp_path))
+        monkeypatch.setenv("USERPROFILE", str(tmp_path))
         monkeypatch.setenv("OPENROUTER_API_KEY", "sk-or-test")
         config_file = tmp_path / ".config" / "llm-council" / "config.yaml"
         config_file.parent.mkdir(parents=True, exist_ok=True)

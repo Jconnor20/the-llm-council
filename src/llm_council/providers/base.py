@@ -363,7 +363,12 @@ class ReasoningConfig(BaseModel):
         default=False,
         description="Enable reasoning/thinking mode for this request.",
     )
-    effort: Literal["low", "medium", "high", "none"] | None = Field(
+    user_selected: bool = Field(
+        default=False,
+        exclude=True,
+        description="Effort was chosen by the user for this CLI member, not by subagent policy.",
+    )
+    effort: Literal["low", "medium", "high", "xhigh", "max", "none"] | None = Field(
         default=None,
         description="OpenAI reasoning effort level (low/medium/high, 'none' for GPT-5.2+).",
     )

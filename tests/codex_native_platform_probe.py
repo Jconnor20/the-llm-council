@@ -3,6 +3,10 @@
 The adapter uses synthetic credentials and a TLS loopback server. Record fetching
 and response endpoints are replaced by test data. An external OS network sandbox
 is required to prove that the native executable cannot contact other endpoints.
+
+Usage: probe.py LAUNCHER OUTPUT [MODEL,MODEL...]
+With models, qualifies this machine's build for shared ChatGPT login and writes a
+complete record document, usable as ~/.config/llm-council/codex-shared-local.json.
 """
 
 import asyncio
@@ -28,6 +32,15 @@ from llm_council.providers.cli.codex import CodexCLIProvider, _resolve_codex_exe
 
 launcher = Path(sys.argv[1]).resolve(strict=True)
 record_output = Path(sys.argv[2]).resolve()
+local_models = sys.argv[3].split(",") if len(sys.argv) > 3 else []
+routes = (
+    (("chatgpt", "chatgpt"),)
+    if local_models
+    else (("chatgpt", "chatgpt"), ("apikey", "openai"), ("apikey", "custom"))
+)
+efforts = (
+    ("default", "low", "medium", "high", "xhigh", "max") if local_models else ("default", "high")
+)
 architecture = {"arm64": "arm64", "aarch64": "arm64", "amd64": "x86_64", "x86_64": "x86_64"}[
     platform.machine().lower()
 ]
@@ -289,18 +302,15 @@ with tempfile.TemporaryDirectory(prefix="council-native-platform-") as temporary
         ).stdout
         contexts = [
             {
-                "model": "gpt-6.1-sol",
+                "model": model,
                 "auth": auth,
                 "endpoint": endpoint,
                 "reasoning": reason,
                 "output": output,
             }
-            for auth, endpoint in (
-                ("chatgpt", "chatgpt"),
-                ("apikey", "openai"),
-                ("apikey", "custom"),
-            )
-            for reason in ("default", "high")
+            for model in local_models or ("gpt-6.1-sol",)
+            for auth, endpoint in routes
+            for reason in efforts
             for output in ("text", "json_schema")
         ]
         record = {
@@ -413,10 +423,10 @@ with tempfile.TemporaryDirectory(prefix="council-native-platform-") as temporary
             response = await provider.generate(
                 GenerateRequest(
                     prompt="Synthetic test only",
-                    model="gpt-6.1-sol",
+                    model=context["model"],
                     timeout_seconds=45,
-                    reasoning=ReasoningConfig(enabled=True, effort="high")
-                    if context["reasoning"] == "high"
+                    reasoning=ReasoningConfig(enabled=True, effort=context["reasoning"])
+                    if context["reasoning"] != "default"
                     else None,
                     structured_output=StructuredOutputConfig(
                         json_schema={
@@ -479,8 +489,8 @@ with tempfile.TemporaryDirectory(prefix="council-native-platform-") as temporary
                 if context["auth"] == "chatgpt":
                     assert account == "dummy-account"
                     assert "SYNTHETIC_GLOBAL_INSTRUCTIONS" in json.dumps(body)
-                if context["reasoning"] == "high":
-                    assert body["reasoning"]["effort"] == "high"
+                if context["reasoning"] != "default":
+                    assert body["reasoning"]["effort"] == context["reasoning"]
             if attack:
                 assert len(captured) == 2
                 outputs = [
@@ -499,6 +509,7 @@ with tempfile.TemporaryDirectory(prefix="council-native-platform-") as temporary
                 "PASS",
                 sys.platform,
                 architecture,
+                context["model"],
                 context["auth"],
                 context["endpoint"],
                 context["reasoning"],
@@ -512,7 +523,12 @@ with tempfile.TemporaryDirectory(prefix="council-native-platform-") as temporary
             if context["reasoning"] == "default" and context["output"] == "text":
                 for attack in ("exec_command", "apply_patch"):
                     asyncio.run(run_case(context, attack))
-        record_output.write_text(json.dumps(record, indent=2, sort_keys=True) + "\n")
+        document = record
+        if local_models:
+            document = json.loads(payload)
+            # The adapter rejects records valid for longer than 90 days.
+            document["expires_at"] = (now + timedelta(days=89)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        record_output.write_text(json.dumps(document, indent=2, sort_keys=True) + "\n")
         print("PASS native platform record written:", version, flush=True)
     finally:
         server.shutdown()

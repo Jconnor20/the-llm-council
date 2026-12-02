@@ -1,4 +1,4 @@
-"""Opt-in Antigravity CLI adapter with isolated ADC and bounded headless requests."""
+"""Opt-in Antigravity CLI adapter with an isolated home and bounded headless requests."""
 
 from __future__ import annotations
 
@@ -35,6 +35,8 @@ _DENIED_TOOL_RULES = (
     "mcp(*)",
 )
 _ISOLATED_SETTINGS = json.dumps({"permissions": {"deny": _DENIED_TOOL_RULES}})
+# agy keeps its login in Windows Credential Manager, so it survives the isolated home.
+_NATIVE_LOGIN = os.name == "nt"
 _TERMINAL_STATES = {"SUCCESS", "ERROR", "CANCELED", "INTERRUPTED", "INVALID", "WAITING", "RUNNING"}
 
 
@@ -124,15 +126,19 @@ class AntigravityCLIProvider(ProviderAdapter):
     async def doctor(self) -> DoctorResult:
         if not self._cli_path:
             return DoctorResult(ok=False, message="Antigravity CLI (agy) not found")
-        if _adc_path() is None:
-            return DoctorResult(ok=False, message="No Google ADC file for Antigravity CLI")
-        return DoctorResult(ok=True, message="Antigravity CLI and Google ADC file available")
+        if _adc_path() is not None:
+            return DoctorResult(ok=True, message="Antigravity CLI and Google ADC file available")
+        if _NATIVE_LOGIN:
+            return DoctorResult(
+                ok=True, message="Antigravity CLI available; native login not verified"
+            )
+        return DoctorResult(ok=False, message="No Google ADC file for Antigravity CLI")
 
     async def generate(self, request: GenerateRequest) -> GenerateResponse:
         if not self._cli_path:
             raise RuntimeError("Antigravity CLI (agy) not found")
         adc = _adc_path()
-        if adc is None:
+        if adc is None and not _NATIVE_LOGIN:
             raise RuntimeError("No Google ADC file for Antigravity CLI")
         if request.stream or request.tools:
             raise NotImplementedError("Antigravity adapter supports one bounded text request")
@@ -162,7 +168,9 @@ class AntigravityCLIProvider(ProviderAdapter):
             "--print-timeout",
             f"{timeout:.6f}s",
         ]
-        if request.reasoning and request.reasoning.enabled:
+        # agy rejects --effort when the selected model ID already fixes one.
+        fixed_effort = model.endswith(("-low", "-medium", "-high", "-xhigh", "-max"))
+        if request.reasoning and request.reasoning.enabled and not fixed_effort:
             effort = request.reasoning.effort or request.reasoning.thinking_level
             if effort is not None and effort in {"low", "medium", "high", "xhigh", "max"}:
                 command.extend(["--effort", effort])
@@ -188,9 +196,9 @@ class AntigravityCLIProvider(ProviderAdapter):
                 TMP=scratch,
                 PATH=os.defpath,
                 CI="true",
-                AGY_ADC_AUTH="true",
-                GOOGLE_APPLICATION_CREDENTIALS=str(adc),
             )
+            if adc is not None:
+                env.update(AGY_ADC_AUTH="true", GOOGLE_APPLICATION_CREDENTIALS=str(adc))
             process = await asyncio.create_subprocess_exec(
                 *command,
                 stdin=asyncio.subprocess.PIPE,

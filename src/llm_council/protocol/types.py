@@ -8,7 +8,7 @@ These types enable JSON-lines stdin/stdout communication for IDE integration.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -114,6 +114,10 @@ class CouncilConfig(BaseModel):
     reasoning_profile: ReasoningProfile = Field(
         default=ReasoningProfile.DEFAULT,
         description="High-level override for reasoning intensity (default/off/light).",
+    )
+    reasoning_efforts: dict[str, Literal["low", "medium", "high", "xhigh", "max"]] = Field(
+        default_factory=dict,
+        description="User-selected effort per provider; applies with the default profile.",
     )
     system_context: str | None = Field(
         default=None,

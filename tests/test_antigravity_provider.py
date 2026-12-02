@@ -69,6 +69,38 @@ async def test_agy_adc_schema_and_usage(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_agy_native_login_keeps_the_isolated_home(tmp_path, monkeypatch):
+    from llm_council.providers.cli import antigravity
+
+    monkeypatch.setattr(antigravity, "_adc_path", lambda: None)
+    provider = antigravity.AntigravityCLIProvider(cli_path="agy")
+    process = Mock(
+        returncode=0, communicate=AsyncMock(return_value=(transcript(response="x"), b""))
+    )
+    with patch("asyncio.create_subprocess_exec", AsyncMock(return_value=process)) as spawn:
+        monkeypatch.setattr(antigravity, "_NATIVE_LOGIN", False)
+        assert not (await provider.doctor()).ok
+        with pytest.raises(RuntimeError, match="No Google ADC"):
+            await provider.generate(GenerateRequest(prompt="x"))
+        spawn.assert_not_called()
+        monkeypatch.setattr(antigravity, "_NATIVE_LOGIN", True)
+        assert (await provider.doctor()).ok
+        await provider.generate(
+            GenerateRequest(
+                prompt="x",
+                model="gemini-4-neon-low",
+                reasoning=ReasoningConfig(enabled=True, effort="high"),
+            )
+        )
+    assert "--effort" not in spawn.call_args.args
+    kwargs = spawn.call_args.kwargs
+    env = kwargs["env"]
+    assert "AGY_ADC_AUTH" not in env and "GOOGLE_APPLICATION_CREDENTIALS" not in env
+    for name in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP"):
+        assert env[name] == kwargs["cwd"]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", ["ERROR", "CANCELED", "INTERRUPTED", "RUNNING"])
 async def test_agy_rejects_incomplete_results(tmp_path, monkeypatch, status):
     from llm_council.providers.cli.antigravity import AntigravityCLIProvider

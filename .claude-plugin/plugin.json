@@ -11,6 +11,7 @@
     "./skills/council"
   ],
   "commands": [
-    "./commands/council.md"
+    "./commands/council.md",
+    "./commands/council-setup.md"
   ]
 }

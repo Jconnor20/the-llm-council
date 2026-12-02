@@ -61,6 +61,8 @@ _MAX_PROBE_OUTPUT_BYTES = 8 * 1024 * 1024
 _SHARED_LOGIN_VERSIONS = frozenset(
     {"codex-cli 0.167.0", "codex-cli 0.167.2", "codex-cli 0.169.0", "codex-cli 0.170.0"}
 )
+# Written by tests/codex_native_platform_probe.py for builds upstream has not recorded.
+_LOCAL_SHARED_RECORD = Path.home() / ".config" / "llm-council" / "codex-shared-local.json"
 _OPENAI_REFRESH_URL = "https://auth.openai.com/oauth/token"
 _GENERATION_CONFIG = {
     "features.shell_tool": False,
@@ -1398,8 +1400,12 @@ class CodexCLIProvider(ProviderAdapter):
     async def _fetch_compatibility_record(
         self, *, deadline: float, shared: bool = False
     ) -> bytes | None:
-        """Fetch only the fixed public record, using a credential-free child."""
+        """Use the user's own shared-login record, else fetch the fixed public record."""
         self._require_remaining(deadline)
+        if shared and _LOCAL_SHARED_RECORD.is_file():
+            # Same validation and size limit as a downloaded record; stale builds fail closed.
+            with _LOCAL_SHARED_RECORD.open("rb") as file:
+                return file.read(256 * 1024 + 1)
         worker = Path(__file__).with_name("_codex_record_worker.py")
         fetch_deadline = min(deadline, asyncio.get_running_loop().time() + 5.0)
         code, state = await self._run_cli(
