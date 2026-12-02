@@ -426,6 +426,10 @@ class OrchestratorConfig(BaseModel):
         default=ReasoningProfile.DEFAULT,
         description="High-level override for reasoning intensity (default/off/light).",
     )
+    reasoning_efforts: dict[str, Literal["low", "medium", "high", "xhigh", "max"]] = Field(
+        default_factory=dict,
+        description="User-selected effort per provider; applies with the default profile.",
+    )
     output_schema: dict[str, Any] | None = Field(
         default=None,
         description="Optional custom output schema override for the run.",
@@ -1202,7 +1206,7 @@ class Orchestrator:
                     self._config.max_critique_tokens, phase="critique", provider_name=provider_name
                 ),
                 temperature=self._phase_temperature(self._config.critique_temperature),
-                reasoning=self._reasoning,
+                reasoning=self._reasoning_for(provider_name),
             )
             self._record_phase_prompt_metrics(
                 "critique",
@@ -1360,7 +1364,7 @@ class Orchestrator:
                         provider_name=provider_name,
                     ),
                     temperature=self._phase_temperature(self._config.synthesis_temperature),
-                    reasoning=self._reasoning,
+                    reasoning=self._reasoning_for(provider_name),
                 )
 
                 if supports_structured_output:
@@ -1455,7 +1459,7 @@ class Orchestrator:
                 self._config.max_draft_tokens, phase="draft", provider_name=provider_name
             ),
             temperature=self._phase_temperature(self._config.draft_temperature),
-            reasoning=self._reasoning,
+            reasoning=self._reasoning_for(provider_name),
         )
         chunk_plan = self._draft_chunk_plan(provider_name, system_prompt, user_prompt)
         if chunk_plan is not None:
@@ -2014,6 +2018,7 @@ class Orchestrator:
             "phase_prompt_metrics": {},
             "model_overrides": dict(self._resolved_model_overrides),
             "reasoning": self._reasoning.model_dump(exclude_none=True) if self._reasoning else None,
+            "reasoning_efforts": dict(self._config.reasoning_efforts),
             "execution_profile": (
                 self._capability_plan.execution_profile if self._capability_plan else "prompt_only"
             ),
@@ -2039,6 +2044,14 @@ class Orchestrator:
         }
         self._prepare_reference_context()
         self._execution_plan["preflight_estimate"] = self._build_preflight_estimate()
+
+    def _reasoning_for(self, provider_name: str) -> ReasoningConfig | None:
+        """Prefer the user's effort for this member unless a run-wide profile is set."""
+
+        effort = self._config.reasoning_efforts.get(provider_name)
+        if effort is None or self._config.reasoning_profile != ReasoningProfile.DEFAULT:
+            return self._reasoning
+        return ReasoningConfig(enabled=True, effort=effort, user_selected=True)
 
     def _build_reasoning_config(self, budget: Any) -> ReasoningConfig | None:
         """Convert a reasoning budget config into a provider-agnostic request config."""

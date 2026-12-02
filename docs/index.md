@@ -136,6 +136,12 @@ updates can add qualified API-key builds without changing Council. Shared
 ChatGPT login also requires a version explicitly qualified by Council. Records
 do not certify arbitrary future versions or provider behavior.
 
+For a shared-login build without an upstream record, qualify it on your machine with
+`python tests/codex_native_platform_probe.py LAUNCHER OUTPUT MODEL,MODEL` and save the
+output as `~/.config/llm-council/codex-shared-local.json`. It replaces the shared feed,
+passes the same checks, and expires after 89 days. Repeat it after each Codex update.
+The local run has no OS network sandbox, so it does not prove network containment.
+
 See the [0.10.0 release notes](releases/0.10.0.md) for current documentation
 and plugin metadata changes.
 
@@ -365,6 +371,7 @@ llm_council/
 
 - [Capability-Augmented Council](architecture/capability-augmented-council.md) - Kickoff spec for mode-native capabilities, staged execution, and per-mode evaluation
 - [Eval Datasets](../evals/README.md) - Baseline datasets and usage for `council eval`
+- [Saved Councils How-To](quickstart/saved-councils.md) - Manage councils with `/council-setup` in Claude or `council tier` in a terminal
 - [OpenRouter Quickstart](quickstart/openrouter.md) - Recommended setup with single API key
 - [Direct APIs Quickstart](quickstart/direct-apis.md) - Using Anthropic, OpenAI, and Gemini API directly
 - [Creating Custom Providers](providers/creating-providers.md) - Build your own provider adapters

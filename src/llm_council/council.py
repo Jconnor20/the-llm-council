@@ -74,6 +74,7 @@ class Council:
             model_pack=config.model_pack,
             model_overrides=dict(config.model_overrides),
             reasoning_profile=config.reasoning_profile,
+            reasoning_efforts=dict(config.reasoning_efforts),
             execution_profile=config.execution_profile,
             budget_class=config.budget_class,
             required_capabilities=list(config.required_capabilities),

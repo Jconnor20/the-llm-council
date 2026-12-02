@@ -459,8 +459,13 @@ def _compile_cli_reasoning(
     effort = reasoning.effort
     if identity == "codex" and not reasoning.enabled and effort in (None, "none"):
         effort = "none"
+    # The native CLI validates an effort the user picked; policy efforts stay restricted.
+    user_selected = (
+        identity in {"codex", "claude"} and reasoning.user_selected and reasoning.enabled
+    )
     supported = (
-        identity == "codex"
+        user_selected
+        or identity == "codex"
         and effort in {"high", "low", "none"}
         and (reasoning.enabled or effort == "none")
     ) or (
@@ -488,7 +493,11 @@ def _compile_cli_reasoning(
             f"Native effort={effort}; adapter checks required CLI flags at runtime, "
             "not an exact build list; advertised syntax is not behavioral verification",
         )
-        return ReasoningConfig(enabled=reasoning.enabled, effort=reasoning.effort), {
+        return ReasoningConfig(
+            enabled=reasoning.enabled,
+            effort=reasoning.effort,
+            user_selected=reasoning.user_selected,
+        ), {
             "status": "requested",
             "effort": str(effort),
             "cli_version_requirement": "capability_based",
@@ -500,7 +509,11 @@ def _compile_cli_reasoning(
         f"Native effort={effort}; a matching compatibility record and model catalog are "
         "required; support is not verified until runtime",
     )
-    return ReasoningConfig(enabled=reasoning.enabled, effort=reasoning.effort), {
+    return ReasoningConfig(
+        enabled=reasoning.enabled,
+        effort=reasoning.effort,
+        user_selected=reasoning.user_selected,
+    ), {
         "status": "requested",
         "effort": str(effort),
         "cli_version_requirement": "compatibility_record",

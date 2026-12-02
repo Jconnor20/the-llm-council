@@ -216,6 +216,34 @@ def _load_config() -> dict[str, Any]:
         return {}
 
 
+def _load_raw_config() -> dict[str, Any]:
+    """Load the config for rewriting: keep ${VAR} references and never drop a broken file."""
+    config_file = _get_config_file()
+    if not config_file.exists():
+        return {}
+    try:
+        data = yaml.safe_load(config_file.read_text(encoding="utf-8"))
+    except (yaml.YAMLError, OSError, UnicodeDecodeError) as exc:
+        raise ValueError(f"Cannot edit unreadable config {config_file}: {exc}") from exc
+    if data is None:
+        return {}
+    if not isinstance(data, dict):
+        raise ValueError(f"Cannot edit {config_file}: it must be a YAML mapping")
+    return data
+
+
+def _save_config(data: dict[str, Any]) -> None:
+    """Replace the config file in one step."""
+    config_file = _get_config_file()
+    config_file.parent.mkdir(parents=True, exist_ok=True)
+    temporary = config_file.with_name(config_file.name + ".tmp")
+    temporary.write_text(
+        yaml.safe_dump(data, default_flow_style=False, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    os.replace(temporary, config_file)
+
+
 def _load_config_defaults() -> dict[str, Any]:
     """Load defaults section from config file."""
     config = _load_config()
@@ -394,6 +422,82 @@ def _result_diagnostics(result: Any) -> dict[str, Any]:
         if plan.get(key):
             diagnostics[key] = plan[key]
     return {key: _safe_diagnostic(value) for key, value in diagnostics.items()}
+
+
+_MEMBER_EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def _parse_member(tier: str, provider: Any, member: Any) -> tuple[str, str, str | None]:
+    """Validate one tier member: a model ID, or a mapping of model and optional effort."""
+    from llm_council.providers.registry import ANTIGRAVITY_PROVIDER, resolve_provider_name
+
+    entry = member if isinstance(member, dict) else {"model": member}
+    model, effort = entry.get("model"), entry.get("effort")
+    if (
+        not isinstance(provider, str)
+        or not provider.strip()
+        or not isinstance(model, str)
+        or not model.strip()
+        or "," in model
+        or set(entry) - {"model", "effort"}
+    ):
+        raise ValueError(
+            f"Tier '{tier}' must map provider names to model ID strings or {{model, effort}}"
+        )
+    name, model = resolve_provider_name(provider), model.strip()
+    if effort is not None:
+        if effort not in _MEMBER_EFFORTS:
+            raise ValueError(f"Effort must be one of: {', '.join(_MEMBER_EFFORTS)}")
+        if name not in ("claude", "codex", ANTIGRAVITY_PROVIDER):
+            raise ValueError("Effort is supported for claude, codex and antigravity-cli only")
+        fixed = model.rsplit("-", 1)[-1]
+        if name == ANTIGRAVITY_PROVIDER and fixed in _MEMBER_EFFORTS and fixed != effort:
+            raise ValueError(
+                f"Model '{model}' already fixes effort '{fixed}'; "
+                f"use '{model.rsplit('-', 1)[0]}' to choose the effort separately"
+            )
+    return name, model, effort
+
+
+def _resolve_tiers(
+    spec: str, config: dict[str, Any]
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Expand ``--tier`` into aligned providers and models, plus efforts by provider.
+
+    ``complex`` takes every provider's model from that tier; ``claude=complex`` takes only
+    that provider from it, so tiers mix per provider (``claude=complex,agy=general``).
+    The engine runs one model per provider, so a provider may be selected only once.
+    """
+    from llm_council.providers.registry import resolve_provider_name
+
+    tiers = config.get("tiers")
+    if not isinstance(tiers, dict) or not tiers:
+        raise ValueError("--tier needs a 'tiers:' section in the Council config file")
+    chosen: dict[str, str] = {}
+    efforts: dict[str, str] = {}
+    for part in (p.strip() for p in spec.split(",") if p.strip()):
+        only, has_only, name = part.rpartition("=")
+        tier = tiers.get(name)
+        if not isinstance(tier, dict) or not tier:
+            raise ValueError(f"Unknown tier '{name}'. Defined tiers: {', '.join(map(str, tiers))}")
+        members = [_parse_member(name, key, value) for key, value in tier.items()]
+        if has_only:
+            wanted = resolve_provider_name(only)
+            members = [member for member in members if member[0] == wanted]
+            if not members:
+                raise ValueError(f"Tier '{name}' has no model for provider '{only}'")
+        for provider, model, effort in members:
+            if provider in chosen:
+                raise ValueError(
+                    f"Provider '{provider}' selected twice by --tier; "
+                    "use provider=tier to pick one tier per provider"
+                )
+            chosen[provider] = model
+            if effort:
+                efforts[provider] = effort
+    if not chosen:
+        raise ValueError("--tier selected no providers")
+    return list(chosen), list(chosen.values()), efforts
 
 
 def _parse_models(models: str | None, providers: list[str]) -> list[str] | None:
@@ -699,6 +803,14 @@ def run(
         str | None,
         typer.Option("--models", "-m", help="Comma-separated model IDs for multi-model council"),
     ] = None,
+    tier: Annotated[
+        str | None,
+        typer.Option(
+            "--tier",
+            help="Named model tier(s) from config 'tiers:' (e.g. complex, or claude=complex,"
+            "antigravity-cli=general); excludes --providers/--models",
+        ),
+    ] = None,
     no_artifacts: Annotated[
         bool,
         typer.Option("--no-artifacts", help="Disable artifact storage"),
@@ -913,6 +1025,15 @@ def run(
             f"Use '{resolved_agent}' instead. (Will be removed in v1.0)",
         )
 
+    if tier and (providers or models):
+        raise ValueError("--tier cannot be combined with --providers or --models")
+    if not tier and not providers and not models:
+        tier = config_defaults.get("tier")
+    member_efforts: dict[str, Any] = {}
+    if tier:
+        tier_providers, tier_models, member_efforts = _resolve_tiers(tier, _load_config())
+        providers, models = ",".join(tier_providers), ",".join(tier_models)
+
     # Build provider list
     if providers:
         provider_list = [p.strip() for p in providers.split(",")]
@@ -944,6 +1065,7 @@ def run(
                 "mode": resolved_mode,
                 "providers": provider_list,
                 "models": model_list,
+                "reasoning_efforts": member_efforts,
                 "timeout": effective_timeout,
                 "context_metadata": context_metadata,
                 "runtime_profile": runtime_profile.value,
@@ -970,6 +1092,7 @@ def run(
         _print(f"  Mode: {resolved_mode or 'default'}")
         _print(f"  Providers: {', '.join(provider_list)}")
         _print(f"  Models: {', '.join(model_list) if model_list else 'default'}")
+        _print(f"  Efforts: {member_efforts or 'default'}")
         _print(f"  Timeout: {effective_timeout}s")
         _print(f"  Temperature: {temperature if temperature is not None else 'default'}")
         _print(f"  Max tokens: {max_tokens if max_tokens is not None else 'default'}")
@@ -1014,6 +1137,7 @@ def run(
             prompt_cache_auto=prompt_cache_auto,
             runtime_profile=runtime_profile,
             reasoning_profile=reasoning_profile,
+            reasoning_efforts=member_efforts,
             system_context=context,
             context_metadata=context_metadata,
             output_schema=custom_schema,
@@ -2132,12 +2256,10 @@ defaults:
             console.print("Usage: council config --set KEY VALUE")
             raise typer.Exit(1)
 
-        config_dir.mkdir(parents=True, exist_ok=True)
-        config_data = _load_config()
+        # Raw load: an expanded ${API_KEY} must never be written to disk.
+        config_data = _load_raw_config()
         _set_nested_value(config_data, set_key, set_value)
-
-        with open(config_file, "w") as f:
-            yaml.safe_dump(config_data, f, default_flow_style=False, sort_keys=False)
+        _save_config(config_data)
 
         console.print(f"[green]Set {set_key} = {set_value}[/green]")
         return
@@ -2178,6 +2300,153 @@ defaults:
     console.print("  --get KEY   Get config value by key")
     console.print("  --set KEY VALUE  Set config value")
     console.print("  --edit      Open config in $EDITOR")
+
+
+tier_app = typer.Typer(no_args_is_help=True, help="List, add, edit and remove saved councils.")
+app.add_typer(tier_app, name="tier")
+
+
+def _editable_tiers(data: dict[str, Any]) -> dict[str, Any]:
+    tiers = data.setdefault("tiers", {})
+    if not isinstance(tiers, dict):
+        raise typer.BadParameter("'tiers' in the config must be a mapping")
+    return tiers
+
+
+def _raw_config_or_exit() -> dict[str, Any]:
+    try:
+        return _load_raw_config()
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+
+
+def _find_member(tier: dict[str, Any], provider: str) -> str | None:
+    from llm_council.providers.registry import resolve_provider_name
+
+    wanted = resolve_provider_name(provider)
+    return next((key for key in tier if resolve_provider_name(str(key)) == wanted), None)
+
+
+@tier_app.command("list")
+def tier_list(
+    output_json: Annotated[bool, typer.Option("--json", help="Output as JSON")] = False,
+) -> None:
+    """Show every saved council: member, model and effort."""
+    data = _raw_config_or_exit()
+    defaults = data.get("defaults")
+    default = defaults.get("tier") if isinstance(defaults, dict) else None
+    councils: dict[str, Any] = {}
+    try:
+        for name, members in _editable_tiers(data).items():
+            if not isinstance(members, dict):
+                raise ValueError(f"Tier '{name}' must be a mapping")
+            parsed = [_parse_member(name, key, value) for key, value in members.items()]
+            councils[str(name)] = [
+                {"provider": provider, "model": model, "effort": effort}
+                for provider, model, effort in parsed
+            ]
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    if output_json:
+        print(json.dumps({"default": default, "tiers": councils}, indent=2))
+        return
+    for name, entries in councils.items():
+        print(f"{name}{' (default)' if name == default else ''}")
+        for entry in entries:
+            print(f"  {entry['provider']}: {entry['model']} (effort: {entry['effort'] or 'auto'})")
+    if not councils:
+        print("No saved councils. Add one: council tier set NAME PROVIDER --model MODEL")
+
+
+@tier_app.command("set")
+def tier_set(
+    name: Annotated[str, typer.Argument(help="Council name")],
+    provider: Annotated[str, typer.Argument(help="claude, codex, antigravity-cli, ...")],
+    model: Annotated[str | None, typer.Option("--model", "-m", help="Model ID")] = None,
+    effort: Annotated[
+        str | None, typer.Option("--effort", "-e", help="low, medium, high, xhigh, max or auto")
+    ] = None,
+) -> None:
+    """Add a member, or change its model or effort. Creates the council if needed."""
+    from llm_council.providers.registry import get_registry, resolve_provider_name
+
+    if not name.strip() or any(c in name for c in ",="):
+        raise typer.BadParameter("Council name must be non-empty, without ',' or '='")
+    if model is None and effort is None:
+        raise typer.BadParameter("Give --model, --effort or both")
+    canonical = resolve_provider_name(provider)
+    known = get_registry().list_providers()
+    if canonical not in known:
+        raise typer.BadParameter(f"Unknown provider '{provider}'. Known: {', '.join(known)}")
+    data = _raw_config_or_exit()
+    tier = _editable_tiers(data).setdefault(name, {})
+    if not isinstance(tier, dict):
+        raise typer.BadParameter(f"Tier '{name}' must be a mapping")
+    key = _find_member(tier, canonical)
+    old = tier.get(key) if key is not None else None
+    entry = dict(old) if isinstance(old, dict) else ({"model": old} if old else {})
+    if model is not None:
+        entry["model"] = model
+    if effort == "auto":
+        entry.pop("effort", None)
+    elif effort is not None:
+        entry["effort"] = effort
+    if "model" not in entry:
+        raise typer.BadParameter(f"'{canonical}' is new in '{name}'; give it a --model")
+    try:
+        _parse_member(name, canonical, entry)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    tier[key if key is not None else canonical] = entry
+    _save_config(data)
+    print(f"{name}: {canonical} = {entry['model']} (effort: {entry.get('effort') or 'auto'})")
+
+
+@tier_app.command("remove")
+def tier_remove(
+    name: Annotated[str, typer.Argument(help="Council name")],
+    provider: Annotated[
+        str | None, typer.Argument(help="Member to remove; omit to remove the whole council")
+    ] = None,
+) -> None:
+    """Remove one member, or a whole council."""
+    data = _raw_config_or_exit()
+    tiers = _editable_tiers(data)
+    if name not in tiers:
+        raise typer.BadParameter(f"Unknown council '{name}'")
+    removed = name
+    if provider is not None:
+        members = tiers[name]
+        key = _find_member(members, provider) if isinstance(members, dict) else None
+        if key is None:
+            raise typer.BadParameter(f"'{name}' has no member '{provider}'")
+        del members[key]
+        removed = f"{key} from {name}"
+    if provider is None or not tiers[name]:
+        defaults = data.get("defaults")
+        if isinstance(defaults, dict) and defaults.get("tier") == name:
+            raise typer.BadParameter(
+                f"'{name}' is the default council and would be empty; pick another default first"
+            )
+        del tiers[name]
+    _save_config(data)
+    print(f"Removed {removed}")
+
+
+@tier_app.command("default")
+def tier_default(name: Annotated[str, typer.Argument(help="Council name")]) -> None:
+    """Use this council when a run names no tier, providers or models."""
+    data = _raw_config_or_exit()
+    try:
+        _resolve_tiers(name, {"tiers": _editable_tiers(data)})
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
+    defaults = data.setdefault("defaults", {})
+    if not isinstance(defaults, dict):
+        raise typer.BadParameter("'defaults' in the config must be a mapping")
+    defaults["tier"] = name
+    _save_config(data)
+    print(f"Default council: {name}")
 
 
 @app.command()
